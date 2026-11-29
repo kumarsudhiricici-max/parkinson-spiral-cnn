@@ -85,3 +85,18 @@ Install TensorFlow from the updated requirements. If it is unavailable for
 your Python version, use a TensorFlow-supported Python release (Python 3.11
 is a practical option). This is a research prototype, not a clinical
 diagnostic system.
+
+## CNN inference and evaluation notes
+
+The CNN is trained on 128×128 grayscale images and saved as `models/cnn.keras`.
+The Analyze tab caches the loaded Keras model during a Streamlit session and
+uses the validation-selected CNN threshold from `models/metadata.json`.
+For the classical estimators, the app uses the saved feature pipeline and its
+configured threshold. Scores from different model families should not be
+interpreted as directly comparable probabilities.
+
+The selected model shown in the app is the model chosen by the training
+pipeline's stored evaluation result; the app does not select a model based on
+the score produced for an individual drawing. Re-run training after changing
+the dataset or training code. Always verify that `infer_subject()` matches
+the actual participant IDs in your filenames before reporting performance.
