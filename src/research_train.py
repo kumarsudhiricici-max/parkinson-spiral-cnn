@@ -189,56 +189,37 @@ def build_cnn(input_shape=(128,128,1)):
     return model
 
 
-def train_cnn(train_df,test_df,outdir,seed=42):
-    """Train CNN with participant-separated validation and held-out testing."""
+def train_cnn(fit_df,val_df,test_df,outdir,seed=42):
+    """Train CNN on fit subjects, tune threshold on validation subjects, evaluate once on test subjects."""
     import tensorflow as tf
     from sklearn.utils.class_weight import compute_class_weight
     tf.keras.utils.set_random_seed(seed)
-
-    validation=None
-    for split_seed in range(seed,seed+100):
-        splitter=GroupShuffleSplit(n_splits=1,test_size=0.2,random_state=split_seed)
-        fit_idx,val_idx=next(splitter.split(
-            train_df,train_df["label"],groups=train_df["subject"]))
-        fit_df=train_df.iloc[fit_idx]
-        val_df=train_df.iloc[val_idx]
-        if fit_df["label"].nunique()==2 and val_df["label"].nunique()==2:
-            validation=(fit_df,val_df)
-            break
-    if validation is None:
-        raise ValueError(
-            "CNN validation split needs both classes in participant-separated "
-            "groups. Check subject IDs and dataset size."
-        )
-    fit_df,val_df=validation
     X_fit=np.stack([load_cnn_image(p) for p in fit_df["path"]])
     X_val=np.stack([load_cnn_image(p) for p in val_df["path"]])
     X_test=np.stack([load_cnn_image(p) for p in test_df["path"]])
     y_fit=fit_df["label"].to_numpy(dtype=np.int32)
     y_val=val_df["label"].to_numpy(dtype=np.int32)
-
+    y_test=test_df["label"].to_numpy(dtype=np.int32)
+    if len(np.unique(y_fit))<2 or len(np.unique(y_val))<2 or len(np.unique(y_test))<2:
+        raise ValueError("CNN fit, validation and test partitions must each contain both classes.")
     classes=np.unique(y_fit)
     weights=compute_class_weight(class_weight="balanced",classes=classes,y=y_fit)
     class_weights={int(c):float(w) for c,w in zip(classes,weights)}
-
     model=build_cnn()
     callbacks=[
-        tf.keras.callbacks.EarlyStopping(
-            monitor="val_loss",patience=10,restore_best_weights=True),
-        tf.keras.callbacks.ReduceLROnPlateau(
-            monitor="val_loss",factor=0.5,patience=4,min_lr=1e-6)
+        tf.keras.callbacks.EarlyStopping(monitor="val_loss",patience=10,restore_best_weights=True),
+        tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss",factor=0.5,patience=4,min_lr=1e-6)
     ]
-    model.fit(
-        X_fit,y_fit,validation_data=(X_val,y_val),
-        epochs=70,batch_size=16,class_weight=class_weights,
-        callbacks=callbacks,verbose=0
-    )
-    validation_probabilities=model.predict(X_val,verbose=0).reshape(-1)
-    threshold=select_balanced_accuracy_threshold(y_val,validation_probabilities)
-    probabilities=model.predict(X_test,verbose=0).reshape(-1)
-    predictions=(probabilities>=threshold).astype(int)
+    model.fit(X_fit,y_fit,validation_data=(X_val,y_val),epochs=70,batch_size=16,
+              class_weight=class_weights,callbacks=callbacks,verbose=0)
+    val_prob=model.predict(X_val,verbose=0).reshape(-1)
+    threshold=select_balanced_accuracy_threshold(y_val,val_prob)
+    val_metrics=metrics(y_val,(val_prob>=threshold).astype(int),val_prob)
+    test_prob=model.predict(X_test,verbose=0).reshape(-1)
+    test_pred=(test_prob>=threshold).astype(int)
     model.save(os.path.join(outdir,"cnn.keras"))
-    return model,predictions,probabilities,threshold
+    return model,val_metrics,test_pred,test_prob,threshold
+
 
 def save_research_figures(df, yte, pred, prob, model, model_name, outdir, results,
                           threshold=0.5):
@@ -314,75 +295,121 @@ def train(root,outdir,seed=42):
     df,bad=make_table(root)
     if len(df)<20 or df.label.nunique()<2:
         raise ValueError("Need at least 20 valid images and both classes.")
-    if df.subject.nunique()<4:
-        raise ValueError("At least 4 unique subjects are recommended for subject-level validation.")
-
+    if df.subject.nunique()<8:
+        raise ValueError("At least 8 unique subjects are recommended for fit/validation/test subject-level evaluation.")
     df.to_csv(os.path.join(outdir,"features.csv"),index=False)
 
-    # Hold out subjects, never individual images.
-    gss=GroupShuffleSplit(n_splits=1,test_size=.20,random_state=seed)
-    train_idx,test_idx=next(gss.split(df[FEATURE_NAMES],df.label,groups=df.subject))
-    tr=df.iloc[train_idx].copy(); te=df.iloc[test_idx].copy()
+    # First reserve an untouched test set by participant.
+    test_split=None
+    for split_seed in range(seed,seed+100):
+        gss=GroupShuffleSplit(n_splits=1,test_size=.20,random_state=split_seed)
+        tr_idx,te_idx=next(gss.split(df[FEATURE_NAMES],df.label,groups=df.subject))
+        tr=df.iloc[tr_idx].copy()
+        te=df.iloc[te_idx].copy()
+        if tr.label.nunique()==2 and te.label.nunique()==2:
+            test_split=(tr,te)
+            break
+    if test_split is None:
+        raise ValueError("Could not create a subject-separated test set containing both classes. Check subject IDs and dataset size.")
+    tr,te=test_split
 
-    # If the held-out group accidentally contains only one class, retry deterministically.
-    if te.label.nunique()<2:
-        raise ValueError("Held-out subject set contains one class. Increase dataset size or adjust subject IDs.")
+    # Split the remaining participants into fit and validation groups.
+    validation_split=None
+    for split_seed in range(seed+100,seed+300):
+        gss=GroupShuffleSplit(n_splits=1,test_size=.25,random_state=split_seed)
+        fit_idx,val_idx=next(gss.split(tr[FEATURE_NAMES],tr.label,groups=tr.subject))
+        fit_df=tr.iloc[fit_idx].copy()
+        val_df=tr.iloc[val_idx].copy()
+        if fit_df.label.nunique()==2 and val_df.label.nunique()==2:
+            validation_split=(fit_df,val_df)
+            break
+    if validation_split is None:
+        raise ValueError("Could not create fit and validation groups containing both classes. More participants per class are needed.")
+    fit_df,val_df=validation_split
 
-    Xtr=tr[FEATURE_NAMES].values; ytr=tr.label.values
-    Xte=te[FEATURE_NAMES].values; yte=te.label.values
+    Xfit=fit_df[FEATURE_NAMES].values
+    yfit=fit_df.label.values
+    Xval=val_df[FEATURE_NAMES].values
+    yval=val_df.label.values
+    Xtest=te[FEATURE_NAMES].values
+    ytest=te.label.values
 
-    results=[]; artifacts={}; thresholds={}
-    for name,base in build_models().items():
-        base.fit(Xtr,ytr)
-        p=base.predict(Xte); pr=base.predict_proba(Xte)[:,1]
-        row=metrics(yte,p,pr); row["model"]=name
-        row["decision_threshold"]=0.5
-        results.append(row)
-        joblib.dump(base,os.path.join(outdir,name.lower().replace(" ","_")+".joblib"))
-        artifacts[name]=(base,p,pr)
-        thresholds[name]=0.5
+    test_results=[]
+    validation_results=[]
+    artifacts={}
+    thresholds={}
 
-    # Train a CNN directly on spiral images, alongside feature-based ML models.
-    cnn_model,cnn_pred,cnn_prob,cnn_threshold=train_cnn(tr,te,outdir,seed)
-    cnn_row=metrics(yte,cnn_pred,cnn_prob)
-    cnn_row["model"]="CNN"
-    cnn_row["decision_threshold"]=cnn_threshold
-    results.append(cnn_row)
+    # Classical models use validation data for threshold tuning and model selection.
+    for name,model in build_models().items():
+        model.fit(Xfit,yfit)
+        val_prob=model.predict_proba(Xval)[:,1]
+        threshold=select_balanced_accuracy_threshold(yval,val_prob)
+        val_pred=(val_prob>=threshold).astype(int)
+        val_row=metrics(yval,val_pred,val_prob)
+        val_row["model"]=name
+        val_row["decision_threshold"]=threshold
+        validation_results.append(val_row)
+
+        test_prob=model.predict_proba(Xtest)[:,1]
+        test_pred=(test_prob>=threshold).astype(int)
+        test_row=metrics(ytest,test_pred,test_prob)
+        test_row["model"]=name
+        test_row["decision_threshold"]=threshold
+        test_results.append(test_row)
+        artifacts[name]=(model,test_pred,test_prob)
+        thresholds[name]=float(threshold)
+        joblib.dump(model,os.path.join(outdir,name.lower().replace(" ","_")+".joblib"))
+
+    # CNN follows exactly the same participant-disjoint fit/validation/test protocol.
+    cnn_model,cnn_val_metrics,cnn_pred,cnn_prob,cnn_threshold=train_cnn(
+        fit_df,val_df,te,outdir,seed
+    )
+    cnn_val_metrics["model"]="CNN"
+    cnn_val_metrics["decision_threshold"]=cnn_threshold
+    validation_results.append(cnn_val_metrics)
+    cnn_test_row=metrics(ytest,cnn_pred,cnn_prob)
+    cnn_test_row["model"]="CNN"
+    cnn_test_row["decision_threshold"]=cnn_threshold
+    test_results.append(cnn_test_row)
     artifacts["CNN"]=(cnn_model,cnn_pred,cnn_prob)
-    thresholds["CNN"]=cnn_threshold
+    thresholds["CNN"]=float(cnn_threshold)
 
-    res=pd.DataFrame(results).sort_values("roc_auc",ascending=False)
+    validation_df=pd.DataFrame(validation_results).sort_values(
+        ["balanced_accuracy","roc_auc"],ascending=False
+    )
+    validation_df.to_csv(os.path.join(outdir,"validation_metrics.csv"),index=False)
+    res=pd.DataFrame(test_results)
+    # Select on validation only. Test metrics are reported after selection and never rank models.
+    best=str(validation_df.iloc[0]["model"])
+    res["selected_by_validation"]=res["model"].eq(best)
     res.to_csv(os.path.join(outdir,"test_metrics.csv"),index=False)
-    te[["path","subject","label"]].assign(
-        pred=artifacts[res.iloc[0]["model"]][1],
-        score=artifacts[res.iloc[0]["model"]][2]
-    ).assign(decision_threshold=thresholds[res.iloc[0]["model"]]).to_csv(
-        os.path.join(outdir,"heldout_predictions.csv"),index=False)
 
-    # Bootstrap 95% CI for the primary ROC-AUC, when feasible.
-    best=res.iloc[0]["model"]; prob=artifacts[best][2]
+    best_model_obj,best_pred,best_prob=artifacts[best]
+    te[["path","subject","label"]].assign(
+        pred=best_pred,score=best_prob,
+        decision_threshold=thresholds[best]
+    ).to_csv(os.path.join(outdir,"heldout_predictions.csv"),index=False)
+
     rng=np.random.default_rng(seed)
     aucs=[]
     for _ in range(2000):
-        idx=rng.integers(0,len(yte),len(yte))
-        if len(np.unique(yte[idx]))==2:
-            aucs.append(roc_auc_score(yte[idx],prob[idx]))
+        idx=rng.integers(0,len(ytest),len(ytest))
+        if len(np.unique(ytest[idx]))==2:
+            aucs.append(roc_auc_score(ytest[idx],best_prob[idx]))
     ci=(float(np.percentile(aucs,2.5)),float(np.percentile(aucs,97.5))) if aucs else (np.nan,np.nan)
 
-    # Generate figures for the selected primary model.
-    best_model_obj, best_pred, best_prob = artifacts[best]
-    save_research_figures(df, yte, best_pred, best_prob, best_model_obj, best,
-                          outdir, res, thresholds[best])
+    save_research_figures(df,ytest,best_pred,best_prob,best_model_obj,best,
+                          outdir,res,thresholds[best])
 
-    # Permutation importance for the primary model on held-out data.
     try:
-        if best == "CNN":
-            raise ValueError("Permutation importance for handcrafted features is not applicable to CNN.")
-        pi=permutation_importance(best_model_obj, Xte, yte, n_repeats=30,
-                                  random_state=seed, scoring="roc_auc")
+        if best=="CNN":
+            raise ValueError("Handcrafted-feature permutation importance does not apply to CNN.")
+        pi=permutation_importance(best_model_obj,Xtest,ytest,n_repeats=30,
+                                  random_state=seed,scoring="roc_auc")
         imp=pd.DataFrame({"feature":FEATURE_NAMES,
                           "importance_mean":pi.importances_mean,
-                          "importance_std":pi.importances_std}).sort_values("importance_mean",ascending=False)
+                          "importance_std":pi.importances_std}).sort_values(
+                              "importance_mean",ascending=False)
         imp.to_csv(os.path.join(outdir,"feature_importance.csv"),index=False)
         top=imp.head(15).sort_values("importance_mean")
         plt.figure(figsize=(8,6))
@@ -397,15 +424,20 @@ def train(root,outdir,seed=42):
 
     meta={
         "best_model":best,
+        "selection_metric":"validation_balanced_accuracy_then_roc_auc",
+        "thresholds":thresholds,
+        "cnn_threshold":float(cnn_threshold),
         "test_subjects":int(te.subject.nunique()),
-        "train_subjects":int(tr.subject.nunique()),
+        "validation_subjects":int(val_df.subject.nunique()),
+        "fit_subjects":int(fit_df.subject.nunique()),
         "test_images":int(len(te)),
-        "train_images":int(len(tr)),
-        "cnn_threshold":cnn_threshold,
+        "validation_images":int(len(val_df)),
+        "fit_images":int(len(fit_df)),
         "roc_auc_95ci":[ci[0],ci[1]],
         "feature_names":FEATURE_NAMES
     }
-    with open(os.path.join(outdir,"metadata.json"),"w") as f: json.dump(meta,f,indent=2)
+    with open(os.path.join(outdir,"metadata.json"),"w") as f:
+        json.dump(meta,f,indent=2)
     return df,res,meta,bad
 
 if __name__=="__main__":
