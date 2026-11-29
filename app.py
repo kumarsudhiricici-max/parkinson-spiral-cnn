@@ -17,7 +17,7 @@ def load_cnn_model(path,modified_time):
     import tensorflow as tf
     return tf.keras.models.load_model(path)
 
-st.title("🌀 Parkinson's Spiral Analysis")
+st.title("Parkinson's Spiral Analysis")
 st.caption("Research prototype • participant-separated evaluation • CNN + classical ML")
 
 tabs=st.tabs(["🚀 Train Model","🔍 Analyze Spiral","📊 Research Results"])
