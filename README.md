@@ -1,42 +1,47 @@
 # Parkinson Spiral Research Prototype
 
-This project is designed as a stronger research/PhD demonstration than a simple image classifier.
+A Streamlit research prototype for spiral-drawing image analysis using a 2D CNN and classical machine-learning baselines.
 
-## Research design
+## Models
 
-The pipeline includes:
+- **CNN** — learns image patterns directly from 128 × 128 grayscale spiral drawings.
+- **SVM**
+- **Random Forest**
+- **XGBoost**
 
-- deterministic preprocessing
-- handcrafted spiral geometry features
-- SVM, Random Forest and XGBoost
-- subject-level hold-out evaluation
-- sensitivity and specificity
-- ROC-AUC and PR-AUC
-- Brier score
-- bootstrap 95% confidence interval for held-out ROC-AUC
-- held-out prediction export
-- indeterminate zone around the decision boundary
-- Streamlit training and inference UI
+The classical models use handcrafted geometric and contour features. The CNN uses the image tensor directly.
 
-## Dataset
+## Evaluation protocol
 
-Preferred:
+Training uses participant-separated partitions:
+
+1. **Fit set:** fits model parameters.
+2. **Validation set:** selects each model's decision threshold and selects the primary model.
+3. **Held-out test set:** reports final performance after model selection; it is not used to select the winning model.
+
+The primary model is selected using validation balanced accuracy, with validation ROC-AUC as a tie-breaker. Test metrics are written to `models/test_metrics.csv`; validation metrics are written to `models/validation_metrics.csv`. Per-model thresholds and the selected model are stored in `models/metadata.json`.
+
+This protocol is only reliable if the participant ID extraction is correct. The default `infer_subject()` recognizes common names such as `P001_trial1`, `subject_001_trial2`, and numeric names such as `0068-3.jpg`. **Review and adapt this function to your dataset's naming scheme before reporting research results.** If repeated drawings from one participant are treated as separate subjects, the evaluation can suffer from participant leakage.
+
+## Dataset format
+
+Upload a ZIP with this structure:
 
 ```text
 dataset.zip
 ├── control/
 │   ├── subject01_spiral.png
-│   ├── subject02_spiral.png
 │   └── ...
 └── parkinson/
     ├── subject101_spiral.png
-    ├── subject102_spiral.png
     └── ...
 ```
 
-If a participant has multiple drawings, use a consistent subject identifier in filenames. The trainer recognizes identifiers such as `P001_trial1` and numeric participant/trial filenames such as `0068-3.jpg`; adapt `infer_subject()` in `src/research_train.py` for other naming conventions. Correct grouping is required to keep one participant's drawings out of both training and test sets.
+If a participant has multiple drawings, use a consistent participant identifier in every filename.
 
-## Run
+## Install and run
+
+Python 3.10 or 3.11 is recommended for TensorFlow compatibility.
 
 ```bash
 python -m venv .venv
@@ -48,55 +53,27 @@ Windows:
 .venv\Scripts\activate
 ```
 
-Then:
+Install dependencies and start the app:
 
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## Research warning
+## Outputs
 
-A PhD-level presentation should not claim clinical diagnostic performance from a small public or convenience dataset. The project should report subject-level separation, external validation where possible, confidence intervals, class balance, missing/skipped images, and limitations.
+After training, the `models/` directory contains:
 
-The score displayed by the application is an ML model score. It is not a medical probability and is not a diagnosis.
+- `cnn.keras` — trained CNN
+- `svm.joblib`, `random_forest.joblib`, `xgboost.joblib`
+- `validation_metrics.csv` — model-selection metrics
+- `test_metrics.csv` — held-out test metrics
+- `metadata.json` — selected model and validation-derived thresholds
+- `heldout_predictions.csv` — selected model's test predictions
+- `figures/` — evaluation plots
 
+## Research and clinical limitations
 
-## CNN model addition
+This is an academic research prototype, not a medical diagnostic system. Displayed model scores are not clinical probabilities. Do not use this application to diagnose or rule out Parkinson's disease.
 
-This project now includes a 2D Convolutional Neural Network (CNN) that learns
-image patterns directly from spiral drawings, in addition to the existing
-SVM, Random Forest and XGBoost models. Images are converted to 128 x 128
-grayscale and normalized to [0, 1]. The CNN uses convolution, batch
-normalization, max pooling, dropout and a sigmoid output for binary
-classification. Validation and test partitions are separated by subject.
-The saved model is `models/cnn.keras`. In the Streamlit Analyze Spiral tab,
-uploading a drawing runs every available trained model and displays their
-Parkinson-class scores and decisions together in a table.
-
-The CNN's class decision cutoff is selected using a participant-separated
-validation set to maximize balanced accuracy; held-out test data is not used
-to choose it. The saved cutoff is applied during image analysis and is
-reported with the held-out test metrics. This can prevent a model whose scores
-all fall below 0.5 from predicting only one class, but it does not guarantee
-that the CNN has useful predictive performance.
-
-Install TensorFlow from the updated requirements. If it is unavailable for
-your Python version, use a TensorFlow-supported Python release (Python 3.11
-is a practical option). This is a research prototype, not a clinical
-diagnostic system.
-
-## CNN inference and evaluation notes
-
-The CNN is trained on 128×128 grayscale images and saved as `models/cnn.keras`.
-The Analyze tab caches the loaded Keras model during a Streamlit session and
-uses the validation-selected CNN threshold from `models/metadata.json`.
-For the classical estimators, the app uses the saved feature pipeline and its
-configured threshold. Scores from different model families should not be
-interpreted as directly comparable probabilities.
-
-The selected model shown in the app is the model chosen by the training
-pipeline's stored evaluation result; the app does not select a model based on
-the score produced for an individual drawing. Re-run training after changing
-the dataset or training code. Always verify that `infer_subject()` matches
-the actual participant IDs in your filenames before reporting performance.
+A small or unrepresentative dataset can produce unstable estimates. Report participant counts, class balance, skipped images, confidence intervals and limitations. Consider nested/grouped cross-validation and external validation on an independent dataset before making scientific claims.
