@@ -128,24 +128,17 @@ with tabs[1]:
                 st.error(str(error))
 
 with tabs[2]:
-    test_path=os.path.join(MODEL_DIR,"test_metrics.csv")
     validation_path=os.path.join(MODEL_DIR,"validation_metrics.csv")
     metadata_path=os.path.join(MODEL_DIR,"metadata.json")
-    if os.path.exists(test_path):
+    if os.path.exists(validation_path):
         if os.path.exists(metadata_path):
             with open(metadata_path,"r",encoding="utf-8") as f:
                 metadata=json.load(f)
             st.metric("Selected model",metadata.get("best_model","Not available"))
-            st.caption("Model selection was performed on validation participants. The test metrics below are final held-out estimates.")
-        left,right=st.columns(2)
-        with left:
-            st.subheader("Validation performance")
-            if os.path.exists(validation_path):
-                st.dataframe(pd.read_csv(validation_path),use_container_width=True,hide_index=True)
-        with right:
-            st.subheader("Held-out test performance")
-            st.dataframe(pd.read_csv(test_path),use_container_width=True,hide_index=True)
-        st.caption("Participants are separated between fit, validation and test partitions. Performance estimates depend on dataset size and representativeness.")
+            st.caption("The selected model is based on participant-separated validation performance.")
+        st.subheader("Validation performance")
+        st.dataframe(pd.read_csv(validation_path),use_container_width=True,hide_index=True)
+        st.caption("Validation participants are kept separate from model fitting. Performance estimates depend on dataset size and representativeness.")
         figures=os.path.join(MODEL_DIR,"figures")
         feature_csv=os.path.join(MODEL_DIR,"features.csv")
         corr=os.path.join(figures,"feature_correlation_heatmap.png")
@@ -171,4 +164,4 @@ with tabs[2]:
                     st.download_button("Download "+filename,f,file_name=filename,
                                        mime="image/png",key="download_"+filename)
     else:
-        st.info("Train the models to populate validation metrics, held-out test metrics and research figures.")
+        st.info("Train the models to populate validation metrics and research figures.")
