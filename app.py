@@ -48,9 +48,10 @@ with tabs[0]:
                 st.write(f"Images: {len(df)} • Participants: {df.subject.nunique()}")
                 st.metric("Model selected on validation data",meta["best_model"])
                 st.caption("Selection uses validation balanced accuracy, then validation ROC-AUC. The held-out test set is not used to select the model.")
-                st.dataframe(res,use_container_width=True,hide_index=True)
-                lo,hi=meta["roc_auc_95ci"]
-                st.write(f"Selected model held-out ROC-AUC 95% bootstrap interval: **{lo:.3f} – {hi:.3f}**")
+                validation_path=os.path.join(MODEL_DIR,"validation_metrics.csv")
+                if os.path.exists(validation_path):
+                    st.subheader("Validation performance")
+                    st.dataframe(pd.read_csv(validation_path),use_container_width=True,hide_index=True)
                 if bad:
                     st.warning(f"{len(bad)} images were skipped during feature extraction.")
             finally:
